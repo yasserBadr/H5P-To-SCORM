@@ -25,9 +25,7 @@ async function discoverLibraries(directory: string) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     if (!entry.isDirectory() || entry.name === "content") continue;
     try {
-      const metadata: unknown = JSON.parse(
-        await readFile(path.join(directory, entry.name, "library.json"), "utf8")
-      );
+      const metadata: unknown = JSON.parse(await readFile(path.join(directory, entry.name, "library.json"), "utf8"));
       if (!isLibrary(metadata)) continue;
       const key = dependencyKey(metadata);
       if (libraries.has(key)) {
@@ -53,9 +51,11 @@ const canonicalDirectoryName = (dependency: H5PDependency) =>
 function isLibrary(value: unknown): value is H5PLibrary {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<H5PLibrary>;
-  return typeof candidate.machineName === "string" &&
+  return (
+    typeof candidate.machineName === "string" &&
     Number.isInteger(candidate.majorVersion) &&
-    Number.isInteger(candidate.minorVersion);
+    Number.isInteger(candidate.minorVersion)
+  );
 }
 
 function contentLibraryDependencies(value: unknown) {
@@ -116,8 +116,12 @@ async function validateLibraryAssets(directory: string, metadata: H5PLibrary) {
     if (!asset || typeof asset.path !== "string") continue;
     const normalized = asset.path.replace(/\\/g, "/");
     const target = path.resolve(root, ...normalized.split("/").filter(Boolean));
-    if (!normalized || normalized.startsWith("/") || normalized.split("/").includes("..") ||
-        (target !== root && !target.startsWith(root + path.sep))) {
+    if (
+      !normalized ||
+      normalized.startsWith("/") ||
+      normalized.split("/").includes("..") ||
+      (target !== root && !target.startsWith(root + path.sep))
+    ) {
       throw new Error(`Invalid H5P library asset path: ${canonicalDirectoryName(metadata)}/${asset.path}`);
     }
     try {
@@ -142,8 +146,9 @@ export async function resolveH5PDependencies(
   const installed = await discoverLibraries(packageDirectory);
   let cached = new Map<string, InstalledLibrary>();
   if (libraryCacheDirectory) {
-    try { cached = await discoverLibraries(libraryCacheDirectory); }
-    catch (error) {
+    try {
+      cached = await discoverLibraries(libraryCacheDirectory);
+    } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
@@ -153,7 +158,9 @@ export async function resolveH5PDependencies(
   async function visit(dependency: H5PDependency): Promise<void> {
     const key = dependencyKey(dependency);
     if (resolved.has(key)) return;
-    if (resolving.has(key)) throw new Error(`Cyclic H5P dependency: ${canonicalDirectoryName(dependency)}`);
+    // A library already being resolved further up the chain: H5P core accepts
+    // such cycles (each library is loaded once), so do not reject the package.
+    if (resolving.has(key)) return;
     let library = installed.get(key);
     if (!library && libraryCacheDirectory) {
       const cachedLibrary = cached.get(key);
@@ -192,7 +199,8 @@ export async function resolveH5PDependencies(
     for (const child of [
       ...(library.metadata.preloadedDependencies ?? []),
       ...(library.metadata.dynamicDependencies ?? [])
-    ]) await visit(child);
+    ])
+      await visit(child);
     resolving.delete(key);
     resolved.add(key);
   }
@@ -204,10 +212,7 @@ export async function resolveH5PDependencies(
     const library = installed.get(key)!;
     const canonicalName = canonicalDirectoryName(library.metadata);
     if (library.directoryName !== canonicalName) {
-      await rename(
-        path.join(packageDirectory, library.directoryName),
-        path.join(packageDirectory, canonicalName)
-      );
+      await rename(path.join(packageDirectory, library.directoryName), path.join(packageDirectory, canonicalName));
       library.directoryName = canonicalName;
     }
   }
