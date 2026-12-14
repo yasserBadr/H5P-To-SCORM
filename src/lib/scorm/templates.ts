@@ -1,53 +1,39 @@
+import { randomUUID } from "node:crypto";
+import { DEFAULT_ACCENT, DEFAULT_BACKGROUND, derivePalette, isHexColor, paletteCss } from "./palette";
+
 export type ScormCourse = {
   title: string;
   passingScore: number;
   navigation: "free" | "sequential";
   completionRule: "all_completed" | "all_visited" | "passing_score" | "all_required";
   theme?: { background: string; accent: string };
-  contents: Array<{ id: string; title: string; path: string }>;
+  /** `required` lists the subContentIds of the video's scored interactions (all_required rule). */
+  contents: Array<{ id: string; title: string; path: string; required?: string[] }>;
 };
 
-export const SCORM_BUILD = "2026.08.13-cloud.9";
+export const SCORM_BUILD = "2026.12.13-cloud.10";
 export const H5P_RUNTIME_DIRECTORY = "h5p-runtime-3.8.2";
 
-const xml = (value: string) => value
-  .replaceAll("&", "&amp;")
-  .replaceAll("<", "&lt;")
-  .replaceAll(">", "&gt;")
-  .replaceAll('"', "&quot;")
-  .replaceAll("'", "&apos;");
+const xml = (value: string) =>
+  value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
 
-const safeHex = (value: string | undefined, fallback: string) => /^#[0-9a-f]{6}$/i.test(value || "") ? value!.toLowerCase() : fallback;
-
-function mixHex(color: string, target: "#000000" | "#ffffff", amount: number) {
-  const source = [1, 3, 5].map((offset) => Number.parseInt(color.slice(offset, offset + 2), 16));
-  const destination = target === "#ffffff" ? 255 : 0;
-  return `#${source.map((channel) => Math.round(channel + (destination - channel) * amount).toString(16).padStart(2, "0")).join("")}`;
-}
+const safeHex = (value: string | undefined, fallback: string) => (isHexColor(value) ? value.toLowerCase() : fallback);
 
 function themeCss(course: ScormCourse) {
-  const background = safeHex(course.theme?.background, "#07111f");
-  const accent = safeHex(course.theme?.accent, "#65e1b8");
-  const rgb = [1, 3, 5].map((offset) => Number.parseInt(background.slice(offset, offset + 2), 16) / 255);
-  const luminance = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
-  const light = luminance > 0.58;
-  const target = light ? "#000000" : "#ffffff";
-  const text = light ? "#111827" : "#f5f8fc";
-  const muted = light ? "#475569" : "#9aabc1";
-  const panel = mixHex(background, target, 0.07);
-  const panelStrong = mixHex(background, target, 0.03);
-  const panelSoft = mixHex(background, target, 0.13);
-  const line = mixHex(background, target, 0.22);
-  const accentRgb = [1, 3, 5].map((offset) => Number.parseInt(accent.slice(offset, offset + 2), 16) / 255);
-  const accentLuminance = 0.2126 * accentRgb[0] + 0.7152 * accentRgb[1] + 0.0722 * accentRgb[2];
-  const accentContrast = accentLuminance > 0.58 ? "#06251f" : "#ffffff";
-  return `:root{--bg:${background};--panel:${panel};--panel-strong:${panelStrong};--panel-soft:${panelSoft};--line:${line};--text:${text};--muted:${muted};--accent:${accent};--accent-contrast:${accentContrast}}.topbar,footer{background:var(--panel-strong)}.icon-button,footer button{background:var(--panel-soft);color:var(--text);border-color:var(--line)}.course-item:hover,.course-item.active{background:var(--panel-soft)}.item-number{background:var(--panel-soft)}.progress>div{background:var(--line)}.content-area{background:var(--bg)}`;
+  return paletteCss(
+    derivePalette(course.theme?.background ?? DEFAULT_BACKGROUND, course.theme?.accent ?? DEFAULT_ACCENT)
+  );
 }
 
-export function manifestXml(title: string, files: string[]) {
+export function manifestXml(title: string, files: string[], identifier = `H5P-SCORM-${randomUUID()}`) {
   const fileEntries = files.map((file) => `      <file href="${xml(file)}"/>`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
-<manifest identifier="H5P_SCORM_COURSE" version="1.0"
+<manifest identifier="${xml(identifier)}" version="1.0"
   xmlns="http://www.imsproject.org/xsd/imscp_rootv1p1p2"
   xmlns:adlcp="http://www.adlnet.org/xsd/adlcp_rootv1p2"
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
@@ -71,8 +57,8 @@ export function indexHtml(course: ScormCourse) {
   const normalizedCourse: ScormCourse = {
     ...course,
     theme: {
-      background: safeHex(course.theme?.background, "#07111f"),
-      accent: safeHex(course.theme?.accent, "#65e1b8")
+      background: safeHex(course.theme?.background, DEFAULT_BACKGROUND),
+      accent: safeHex(course.theme?.accent, DEFAULT_ACCENT)
     }
   };
   const data = JSON.stringify(normalizedCourse).replaceAll("<", "\\u003c");
@@ -128,6 +114,17 @@ export const SCORM_12_JS = String.raw`(function () {
   "use strict";
   var api = null;
   var initialized = false;
+  var startedAt = 0;
+
+  // SCORM 1.2 CMITimespan: HHHH:MM:SS.SS
+  function timespan(milliseconds) {
+    var total = Math.max(0, Math.round(milliseconds / 10)) / 100;
+    var hours = Math.floor(total / 3600);
+    var minutes = Math.floor((total % 3600) / 60);
+    var seconds = total - hours * 3600 - minutes * 60;
+    function pad(value, size) { value = String(value); while (value.length < size) value = "0" + value; return value; }
+    return pad(Math.min(hours, 9999), 4) + ":" + pad(minutes, 2) + ":" + pad(seconds.toFixed(2), 5);
+  }
 
   function search(start) {
     try {
@@ -151,6 +148,7 @@ export const SCORM_12_JS = String.raw`(function () {
       api = locate();
       if (!api) return false;
       initialized = api.LMSInitialize("") === "true";
+      if (initialized) startedAt = Date.now();
       return initialized;
     },
     get: function (key) {
@@ -168,16 +166,24 @@ export const SCORM_12_JS = String.raw`(function () {
     finish: function () {
       if (!initialized || !api) return false;
       try {
+        if (typeof this.beforeFinish === "function") {
+          try { this.beforeFinish(); } catch (_) {}
+        }
+        this.set("cmi.core.session_time", timespan(Date.now() - startedAt));
         this.commit();
         var result = api.LMSFinish("") === "true";
         initialized = false;
         return result;
       } catch (_) { return false; }
     },
-    available: function () { return Boolean(api && initialized); }
+    available: function () { return Boolean(api && initialized); },
+    /** Set by the player to save its latest state right before the session ends. */
+    beforeFinish: null
   };
 
+  // finish() is idempotent, so listening to both covers LMS frames that skip one of them.
   window.addEventListener("pagehide", function () { window.CourseSCORM.finish(); });
+  window.addEventListener("beforeunload", function () { window.CourseSCORM.finish(); });
 })();`;
 
 export const PLAYER_JS = String.raw`(function () {
@@ -196,7 +202,18 @@ export const PLAYER_JS = String.raw`(function () {
   var build = window.SCORM_BUILD || "unknown";
   var scorm = window.CourseSCORM;
   var count = course.contents.length;
-  var state = { c: 0, v: Array(count).fill(0), d: Array(count).fill(0), s: Array(count).fill(null) };
+  var state = {
+    c: 0,
+    v: Array(count).fill(0),
+    d: Array(count).fill(0),
+    s: Array(count).fill(null),
+    r: course.contents.map(function (content) { return "0".repeat((content.required || []).length); }),
+    // u: each video's own H5P state (answers, video position), keyed by index.
+    u: {}
+  };
+  // SCORM 1.2 limits cmi.suspend_data to 4096 characters.
+  var SUSPEND_DATA_LIMIT = 4096;
+  var liveInstances = [];
   var connectedDispatchers = [];
   var connectedVideoInstances = [];
 
@@ -247,6 +264,16 @@ export const PLAYER_JS = String.raw`(function () {
         state.s = (saved.s || []).map(function (v) { return typeof v === "number" ? v : null; });
         while (state.d.length < count) state.d.push(0);
         while (state.s.length < count) state.s.push(null);
+        if (saved.u && typeof saved.u === "object" && !Array.isArray(saved.u)) {
+          Object.keys(saved.u).forEach(function (key) {
+            var index = Number(key);
+            if (Number.isInteger(index) && index >= 0 && index < count && saved.u[key] && typeof saved.u[key] === "object") state.u[index] = saved.u[key];
+          });
+        }
+        state.r = state.r.map(function (empty, index) {
+          var value = Array.isArray(saved.r) ? saved.r[index] : null;
+          return typeof value === "string" && value.length === empty.length && /^[01]*$/.test(value) ? value : empty;
+        });
       } else {
         var location = Number(scorm.get("cmi.core.lesson_location"));
         if (Number.isInteger(location) && location >= 0 && location < count) state.c = location;
@@ -260,53 +287,126 @@ export const PLAYER_JS = String.raw`(function () {
     return Math.round(scored.reduce(function (sum, value) { return sum + value; }, 0) / scored.length);
   }
 
+  function requiredIds(index) {
+    return course.contents[index].required || [];
+  }
+
+  // A content counts as done according to the course rule. For all_required,
+  // every scored interaction must be answered; a video without scored
+  // interactions falls back to being watched to the end.
+  function contentDone(index) {
+    if (course.completionRule === "all_visited") return Boolean(state.v[index]);
+    if (course.completionRule === "all_required" && requiredIds(index).length) return state.r[index].indexOf("0") < 0;
+    return Boolean(state.d[index]);
+  }
+
+  function completedCount() {
+    var total = 0;
+    for (var i = 0; i < count; i += 1) if (contentDone(i)) total += 1;
+    return total;
+  }
+
+  // True when at least one video in the course has graded interactions.
+  var courseHasQuestions = course.contents.some(function (content) { return (content.required || []).length > 0; });
+
   function isComplete(score) {
-    if (course.completionRule === "all_visited") return state.v.every(Boolean);
-    if (course.completionRule === "passing_score") return score >= course.passingScore;
-    return state.d.every(Boolean);
+    // Without any graded interaction a passing score can never be reached,
+    // so the passing_score rule falls back to finishing every video.
+    if (course.completionRule === "passing_score" && (courseHasQuestions || hasScores())) return score >= course.passingScore;
+    return completedCount() === count;
+  }
+
+  // The full state if it fits; otherwise only the current video's answers; otherwise progress only.
+  function suspendData() {
+    var full = JSON.stringify(state);
+    if (full.length <= SUSPEND_DATA_LIMIT) return full;
+    var current = {};
+    if (state.u[state.c]) current[state.c] = state.u[state.c];
+    var reduced = JSON.stringify(Object.assign({}, state, { u: current }));
+    if (reduced.length <= SUSPEND_DATA_LIMIT) return reduced;
+    return JSON.stringify(Object.assign({}, state, { u: {} }));
+  }
+
+  /** Copies the video's own H5P state (answers, position) into the course state. */
+  function captureState(index) {
+    var instance = liveInstances[index];
+    try {
+      if (instance && typeof instance.getCurrentState === "function") {
+        var current = instance.getCurrentState();
+        if (current && typeof current === "object") state.u[index] = current;
+      }
+    } catch (_) {}
+  }
+
+  function hasScores() {
+    return state.s.some(function (value) { return typeof value === "number"; });
+  }
+
+  // Passed/failed only makes sense once something was graded. A course
+  // without graded work is reported as "completed", never as "failed".
+  function lessonStatus(complete, score) {
+    if (!complete) return "incomplete";
+    if (!hasScores()) return "completed";
+    return score >= course.passingScore ? "passed" : "failed";
   }
 
   function persist() {
     var score = courseScore();
     var complete = isComplete(score);
     scorm.set("cmi.core.lesson_location", state.c);
-    scorm.set("cmi.suspend_data", JSON.stringify(state));
-    scorm.set("cmi.core.score.min", 0);
-    scorm.set("cmi.core.score.max", 100);
-    scorm.set("cmi.core.score.raw", score);
-    scorm.set("cmi.core.lesson_status", complete ? (score >= course.passingScore ? "passed" : "failed") : "incomplete");
+    scorm.set("cmi.suspend_data", suspendData());
+    if (hasScores()) {
+      scorm.set("cmi.core.score.min", 0);
+      scorm.set("cmi.core.score.max", 100);
+      scorm.set("cmi.core.score.raw", score);
+    }
+    scorm.set("cmi.core.lesson_status", lessonStatus(complete, score));
+    // "suspend" tells the LMS to resume this attempt (and keep suspend_data) next time.
+    scorm.set("cmi.core.exit", complete ? "" : "suspend");
     scorm.commit();
     renderStatus();
   }
 
+  function isSmallScreen() {
+    return Boolean(window.matchMedia && window.matchMedia("(max-width: 760px)").matches);
+  }
+
+  // Sequential navigation opens a content only once every earlier one is done
+  // under the course's completion rule; going back is always allowed.
   function canOpen(index) {
     if (course.navigation === "free" || index <= state.c) return true;
-    for (var i = 0; i < index; i += 1) if (!state.v[i]) return false;
+    for (var i = 0; i < index; i += 1) if (!contentDone(i)) return false;
     return true;
   }
+
+  var LOCKED_HINT = "أكمل المحتوى السابق أولًا";
 
   function renderMenu() {
     menu.textContent = "";
     course.contents.forEach(function (content, index) {
       var button = document.createElement("button");
       button.type = "button";
-      button.className = "course-item" + (index === state.c ? " active" : "") + (state.d[index] ? " done" : "");
+      var done = contentDone(index);
+      button.className = "course-item" + (index === state.c ? " active" : "") + (done ? " done" : "");
       button.disabled = contentLoading || !canOpen(index);
+      button.title = canOpen(index) ? "" : LOCKED_HINT;
       var number = document.createElement("span");
       number.className = "item-number";
-      number.textContent = state.d[index] ? "✓" : String(index + 1).padStart(2, "0");
+      number.textContent = done ? "✓" : String(index + 1).padStart(2, "0");
       var label = document.createElement("span");
       label.textContent = content.title;
       button.append(number, label);
-      button.addEventListener("click", function () { loadContent(index); });
+      button.addEventListener("click", function () {
+        if (isSmallScreen()) document.body.classList.add("sidebar-collapsed");
+        loadContent(index);
+      });
       menu.appendChild(button);
     });
   }
 
   function renderStatus() {
-    var completed = state.d.filter(Boolean).length;
-    var visited = state.v.filter(Boolean).length;
-    var progress = Math.round((course.completionRule === "all_visited" ? visited : completed) / count * 100);
+    var completed = completedCount();
+    var progress = Math.round(completed / count * 100);
     document.getElementById("progress-label").textContent = "إنجاز المقرر: " + progress + "% — مكتمل " + completed + " من " + count;
     document.getElementById("progress-bar").style.width = progress + "%";
     document.getElementById("score-value").textContent = courseScore() + "%";
@@ -314,6 +414,7 @@ export const PLAYER_JS = String.raw`(function () {
     document.getElementById("current-title").textContent = course.contents[state.c].title;
     previous.disabled = contentLoading || state.c === 0;
     next.disabled = contentLoading || state.c === count - 1 || !canOpen(state.c + 1);
+    next.title = state.c < count - 1 && !canOpen(state.c + 1) ? LOCKED_HINT : "";
     renderMenu();
   }
 
@@ -326,14 +427,64 @@ export const PLAYER_JS = String.raw`(function () {
     return null;
   }
 
+  function subContentIdOf(statement) {
+    var extensions = statement.context && statement.context.extensions;
+    var fromExtension = extensions && extensions["http://h5p.org/x-api/h5p-subContentId"];
+    if (typeof fromExtension === "string" && fromExtension) return fromExtension;
+    var objectId = statement.object && statement.object.id;
+    var match = typeof objectId === "string" ? /[?&]subContentId=([^&#]+)/.exec(objectId) : null;
+    if (!match) return null;
+    try { return decodeURIComponent(match[1]); } catch (_) { return match[1]; }
+  }
+
+  // Overall score of the whole interactive video: InteractiveVideo sums the
+  // score of every interaction, and its max score covers all of them from load.
+  function instanceScore(index) {
+    var instance = liveInstances[index];
+    try {
+      if (instance && typeof instance.getScore === "function" && typeof instance.getMaxScore === "function") {
+        var max = Number(instance.getMaxScore());
+        var raw = Number(instance.getScore());
+        if (max > 0 && Number.isFinite(raw)) return Math.round(raw / max * 100);
+      }
+    } catch (_) {}
+    return null;
+  }
+
   function handleXAPI(event, index) {
     var statement = event && event.data && event.data.statement ? event.data.statement : event && event.statement;
     if (!statement) return;
     var verb = (statement.verb && (statement.verb.id || statement.verb.display && statement.verb.display["en-US"])) || "";
     verb = String(verb).toLowerCase().split("/").pop();
-    var score = scoreFromResult(statement.result);
-    if (score !== null) state.s[index] = Math.max(0, Math.min(100, score));
-    persist();
+    var finished = verb === "answered" || verb === "completed";
+    var subContentId = subContentIdOf(statement);
+    var changed = false;
+
+    if (finished && subContentId) {
+      var position = requiredIds(index).indexOf(subContentId);
+      if (position >= 0 && state.r[index].charAt(position) !== "1") {
+        state.r[index] = state.r[index].slice(0, position) + "1" + state.r[index].slice(position + 1);
+        changed = true;
+      }
+    }
+
+    if (finished || (statement.result && statement.result.score)) {
+      // A sub-question's own result is only that question's score, so never
+      // store it as the video's score; read the whole video's score instead.
+      var score = instanceScore(index);
+      if (score === null && !subContentId) score = scoreFromResult(statement.result);
+      if (score !== null) {
+        score = Math.max(0, Math.min(100, score));
+        // H5P does not restore answers between sessions, so keep the best score.
+        if (state.s[index] === null || score > state.s[index]) {
+          state.s[index] = score;
+          changed = true;
+        }
+      }
+    }
+
+    captureState(index);
+    if (changed) persist();
   }
 
   function markVideoCompleted(index) {
@@ -459,6 +610,7 @@ export const PLAYER_JS = String.raw`(function () {
       return;
     }
     if (!canOpen(index)) return;
+    if (activeContentIndex >= 0) captureState(activeContentIndex);
     contentLoading = true;
     state.c = index;
     state.v[index] = 1;
@@ -478,9 +630,15 @@ export const PLAYER_JS = String.raw`(function () {
         frameCss: packageUrl("assets/${H5P_RUNTIME_DIRECTORY}/styles/h5p.css"),
         frame: true,
         fullScreen: true,
-        reportingIsEnabled: true
+        reportingIsEnabled: true,
+        // H5P core hands saved state to the content only when saveFreq is set.
+        // No user is configured, so H5P keeps the state in the page and never posts it.
+        saveFreq: 30,
+        // Earlier answers and video position, so the learner continues where they left off.
+        contentUserData: state.u[index] ? [{ state: JSON.stringify(state.u[index]) }] : undefined
       });
       var loaded = await waitForH5PInstance(40);
+      liveInstances[index] = loaded.instance;
       connectVideoCompletion(loaded.h5p, loaded.instance, index);
       activeContentIndex = index;
       message.textContent = "";
@@ -496,6 +654,8 @@ export const PLAYER_JS = String.raw`(function () {
   }
 
   document.getElementById("course-title").textContent = course.title;
+  // On small screens the menu overlays the video, so it starts closed.
+  if (isSmallScreen()) document.body.classList.add("sidebar-collapsed");
   document.getElementById("menu-toggle").addEventListener("click", function () {
     document.body.classList.toggle("sidebar-collapsed");
     requestPlayerResize();
@@ -503,10 +663,73 @@ export const PLAYER_JS = String.raw`(function () {
   previous.addEventListener("click", function () { if (state.c > 0) loadContent(state.c - 1); });
   next.addEventListener("click", function () { if (state.c < count - 1) loadContent(state.c + 1); });
   restore();
+  scorm.beforeFinish = function () {
+    if (activeContentIndex >= 0) captureState(activeContentIndex);
+    persist();
+  };
   renderStatus();
   loadContent(state.c);
 })();`;
 
-export const PLAYER_CSS = String.raw`:root{--bg:#07111f;--panel:#0d1b2d;--line:#23364e;--text:#f5f8fc;--muted:#9aabc1;--accent:#65e1b8}*{box-sizing:border-box}html,body{margin:0;min-height:100%;font-family:Arial,sans-serif;background:var(--bg);color:var(--text)}button{font:inherit}.course-shell{min-height:100vh;display:flex;flex-direction:column}.topbar{height:76px;display:flex;align-items:center;gap:18px;padding:12px 20px;background:#0b1727;border-bottom:1px solid var(--line)}.icon-button{border:1px solid var(--line);background:#14243a;color:var(--text);border-radius:9px;padding:8px 11px;cursor:pointer}.course-heading{display:flex;flex-direction:column;min-width:0;flex:1}.course-heading span{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.score{text-align:center}.score span{display:block;font-weight:800;color:var(--accent)}.score small{color:var(--muted)}.progress{width:min(290px,30vw);font-size:12px;color:var(--muted)}.progress>span{display:block;direction:rtl;white-space:nowrap}.progress>div{height:7px;background:#203149;border-radius:99px;margin-top:5px;overflow:hidden}.progress i{display:block;height:100%;width:0;background:var(--accent);transition:.25s}.workspace{display:flex;direction:rtl;flex:1;min-height:0}aside{width:280px;background:var(--panel);border-left:1px solid var(--line);padding:20px 14px;transition:.2s}aside h2{font-size:14px;color:var(--muted);margin:0 8px 16px}.course-item{width:100%;display:flex;align-items:center;gap:10px;text-align:right;border:0;background:transparent;color:var(--text);padding:12px;border-radius:10px;cursor:pointer;margin:3px 0}.course-item:hover,.course-item.active{background:#172a43}.course-item:disabled{opacity:.42;cursor:not-allowed}.item-number{direction:ltr;display:grid;place-items:center;min-width:32px;height:32px;border-radius:9px;background:#223650;color:var(--muted);font-size:12px}.course-item.done .item-number{background:#123d38;color:var(--accent)}.content-area{direction:ltr;flex:1;min-width:0;padding:0;background:#000;color:#111;overflow:auto}.content-area #h5p-container{width:100%;max-width:none;margin:0}.content-area #h5p-container>iframe{display:block;width:100%!important}#status-message{text-align:center;color:#64748b;padding:8px;background:#f5f7fa}#status-message:empty{display:none}.loading-message{color:#475569!important}.error-message{color:#b42318!important;background:#fee4e2;border:1px solid #fda29b;border-radius:8px;padding:14px!important;direction:rtl}.error-message p{margin:8px 0}.diagnostic{direction:ltr;text-align:left;white-space:pre-wrap;background:#fff;border:1px solid #fda29b;border-radius:6px;padding:10px;color:#7a271a}.retry-button{border:0;border-radius:7px;background:#b42318;color:#fff;padding:8px 15px;cursor:pointer}.build-id{direction:ltr;color:#6f829b;font-size:10px}footer{height:68px;display:flex;justify-content:center;align-items:center;gap:18px;border-top:1px solid var(--line);background:#0b1727}footer button{border:1px solid var(--line);background:#182b43;color:var(--text);border-radius:9px;padding:9px 20px;cursor:pointer}footer button:disabled{opacity:.4;cursor:not-allowed}.sidebar-collapsed aside{display:none}@media(max-width:760px){.topbar{gap:10px;padding:10px}.progress{display:none}.score{font-size:13px}aside{position:fixed;z-index:20;top:76px;right:0;bottom:68px;width:min(85vw,320px);box-shadow:-12px 0 30px #0008}.sidebar-collapsed aside{display:none}.course-heading strong{font-size:14px}}`;
+export const PLAYER_CSS = String.raw`:root{--bg:#07111f;--panel:#0d1b2d;--panel-strong:#0a1626;--panel-soft:#14243a;--line:#23364e;--text:#f5f8fc;--muted:#9aabc1;--accent:#65e1b8;--accent-text:#65e1b8;--accent-contrast:#06251f;--accent-soft:#174a4a;--radius:14px;--shadow:0 18px 44px rgba(0,0,0,.32);--bar-shadow:0 10px 30px rgba(0,0,0,.18)}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;font-family:"Segoe UI",Tahoma,"Noto Sans Arabic","Noto Kufi Arabic","Geeza Pro",system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
+button{font:inherit}
+:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
+.course-shell{min-height:100vh;display:flex;flex-direction:column}
+.topbar{position:relative;z-index:5;height:76px;display:flex;align-items:center;gap:18px;padding:12px 22px;background:var(--panel-strong);border-bottom:1px solid var(--line);box-shadow:var(--bar-shadow)}
+.icon-button{display:grid;place-items:center;flex-shrink:0;width:42px;height:42px;padding:0;border:1px solid var(--line);background:var(--panel-soft);color:var(--text);border-radius:12px;font-size:18px;cursor:pointer;transition:border-color .15s,color .15s}
+.icon-button:hover{border-color:var(--accent);color:var(--accent-text)}
+.course-heading{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.course-heading strong{font-size:17px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.course-heading span{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.score{display:flex;flex-direction:column;align-items:center;justify-content:center;flex-shrink:0;min-width:78px;height:52px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:var(--panel-soft)}
+.score span{direction:ltr;font-size:19px;font-weight:800;line-height:1.1;color:var(--accent-text);font-variant-numeric:tabular-nums}
+.score small{font-size:11px;color:var(--muted)}
+.progress{flex-shrink:0;width:min(300px,30vw);font-size:12px;color:var(--muted)}
+.progress>span{display:block;direction:rtl;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.progress>div{height:8px;margin-top:7px;background:var(--line);border-radius:99px;overflow:hidden}
+.progress i{display:block;height:100%;width:0;border-radius:inherit;background:var(--accent);transition:width .4s ease}
+.workspace{display:flex;direction:rtl;flex:1;min-height:0}
+aside{flex-shrink:0;width:290px;padding:22px 14px;background:var(--panel);border-left:1px solid var(--line);overflow-y:auto}
+aside h2{margin:0 10px 14px;font-size:12px;font-weight:700;letter-spacing:.03em;color:var(--muted)}
+#course-menu{display:flex;flex-direction:column;gap:4px}
+.course-item{position:relative;width:100%;display:flex;align-items:center;gap:12px;margin:0;padding:10px 12px;text-align:right;line-height:1.45;border:1px solid transparent;border-radius:12px;background:transparent;color:var(--text);cursor:pointer;transition:background .15s,border-color .15s}
+.course-item:hover{background:var(--panel-soft)}
+.course-item.active{background:var(--accent-soft);border-color:var(--line)}
+.course-item.active::before{content:"";position:absolute;top:10px;bottom:10px;right:-1px;width:3px;border-radius:3px;background:var(--accent)}
+.course-item:disabled{opacity:.4;cursor:not-allowed}
+.course-item:disabled:hover{background:transparent}
+.item-number{direction:ltr;display:grid;place-items:center;flex-shrink:0;width:32px;height:32px;border:1px solid var(--line);border-radius:10px;background:var(--panel-soft);color:var(--muted);font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
+.course-item.active .item-number{border-color:var(--accent);color:var(--accent-text)}
+.course-item.done .item-number{border-color:var(--accent);background:var(--accent);color:var(--accent-contrast)}
+.content-area{direction:ltr;flex:1;min-width:0;padding:18px;background:var(--bg);color:#111;overflow:auto}
+.content-area #h5p-container{width:100%;max-width:none;margin:0}
+.content-area #h5p-container>iframe{display:block;width:100%!important}
+.content-area #h5p-container>iframe{border-radius:var(--radius);box-shadow:var(--shadow)}
+#status-message{direction:rtl;max-width:760px;margin:0 auto 14px;padding:12px 16px;text-align:center;color:var(--muted);background:var(--panel);border:1px solid var(--line);border-radius:12px}
+#status-message:empty{display:none}
+.loading-message{display:flex;align-items:center;justify-content:center;gap:10px}
+.loading-message::before{content:"";flex-shrink:0;width:16px;height:16px;border:2px solid var(--line);border-top-color:var(--accent-text);border-radius:50%;animation:player-spin .8s linear infinite}
+@keyframes player-spin{to{transform:rotate(360deg)}}
+#status-message.error-message{padding:16px 18px;text-align:right;color:#912018;background:#fef3f2;border-color:#fda29b}
+.error-message strong{display:block;font-size:15px}
+.error-message p{margin:8px 0;color:#7a271a}
+.diagnostic{direction:ltr;margin:10px 0;padding:10px 12px;text-align:left;white-space:pre-wrap;font:12px/1.6 Consolas,"SFMono-Regular",Menlo,monospace;color:#7a271a;background:#fff;border:1px solid #fecdca;border-radius:8px}
+.retry-button{padding:9px 18px;border:0;border-radius:10px;background:#b42318;color:#fff;font-weight:600;cursor:pointer}
+.retry-button:hover{background:#912018}
+footer{position:relative;height:68px;display:flex;justify-content:center;align-items:center;gap:16px;padding:0 20px;background:var(--panel-strong);border-top:1px solid var(--line)}
+footer button{min-width:120px;padding:10px 22px;border:1px solid var(--line);border-radius:12px;background:var(--panel-soft);color:var(--text);font-weight:600;cursor:pointer;transition:border-color .15s,filter .15s}
+footer button:hover:not(:disabled){border-color:var(--accent)}
+footer #next{border-color:var(--accent);background:var(--accent);color:var(--accent-contrast)}
+footer #next:hover:not(:disabled){filter:brightness(1.08)}
+#previous::before{content:"→";margin-left:8px}
+#next::after{content:"←";margin-right:8px}
+footer button:disabled{opacity:.4;cursor:not-allowed}
+#position{direction:ltr;min-width:64px;text-align:center;font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.build-id{position:absolute;left:16px;bottom:6px;direction:ltr;font-size:10px;color:var(--muted);opacity:.55}
+.sidebar-collapsed aside{display:none}
+@media(max-width:760px){.topbar{gap:10px;padding:10px 12px}.progress{display:none}.score{min-width:64px;height:46px}.score span{font-size:16px}.course-heading strong{font-size:14px}aside{position:fixed;z-index:20;top:76px;right:0;bottom:68px;width:min(85vw,320px);box-shadow:-12px 0 30px rgba(0,0,0,.5)}.sidebar-collapsed aside{display:none}.content-area{padding:10px}footer{gap:10px}footer button{min-width:0;padding:10px 16px}.build-id{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}.loading-message::before{animation-duration:2.4s}}`;
 
 export const PLAYER_RESPONSIVE_CSS = String.raw`.content-area #h5p-container{width:min(100%,calc(177.78vh - 320px));max-width:100%;margin:0 auto}@media(max-width:760px){.content-area #h5p-container{width:100%;max-width:none}}`;
